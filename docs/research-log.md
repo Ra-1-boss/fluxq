@@ -3,6 +3,60 @@
 A running record of what's been read, built, and understood -- in the order it happened. This is the primary log for FluxQ's development. Every entry is dated and stands on its own.
 
 ---
+## 2026-12-15 - QAOA plan agreed (decisions made 2026-11-13 and 2026-11-14)
+
+Plan: docs/qaoa-plan.md (draft v5, agreed as written). No QAOA code yet.
+
+Checked on the installed stack (Python 3.13.7, qiskit 2.2.1):
+- qiskit.primitives.StatevectorSampler and StatevectorEstimator,
+  qiskit.circuit.library.QAOAAnsatz and qaoa_ansatz exist; signatures printed.
+- qiskit_optimization 0.7.0 imports on qiskit 2.2.1. Import only; its API is
+  not read yet.
+- NOT verified: qiskit-aer 0.17.2 with qiskit 2.2.1 (the plan does not use it).
+  qiskit-algorithms 0.4.0 and qiskit-optimization 0.7.0 are declared in their
+  release notes to support Qiskit 2.x; not tested beyond the import above.
+
+Size probe (dense random ZZ + Z cost, p=1, 1024 shots, StatevectorSampler,
+tracemalloc on, one run per size, 8 GB laptop):
+- n=14: 2.25 s, 56 MiB. n=16: 8.82 s, 257 MiB. n=18: 28.2 s, 1157 MiB.
+  n=20: 161.66 s, 5148 MiB (stopped).
+- Working ceiling about 16 qubits. Python peak memory from tracemalloc only,
+  not total process memory; timings probably pessimistic; single runs.
+- Hypothesis, untested: cost grows with (number of cost terms) x (state size),
+  so the real operator may be faster than the dense probe. A second probe with
+  the real operator is planned.
+
+Decisions:
+- Solver loop: numpy + scipy on core qiskit. qiskit-optimization is used only
+  in one test, as an independent cross-check of the Ising conversion.
+- Code in fluxq/solvers/qaoa_solver.py (currently empty) behind an optional
+  import; tests in tests/test_qaoa.py.
+- Tests that need Qiskit skip when it is missing, with a clear install
+  message. Run pytest with -rs so skips are visible. A later system check
+  before the tests is an idea, not part of this plan.
+- Every test checks everything it can, exactly.
+
+Instances (qubit counts from the builder's index scheme, not yet run):
+- Stage 1: 3 toy units, T=3, MUT/MDT off, 9 qubits.
+- Stage 2: coal_baseload + gas_combined (toy), T=4, MUT/MDT on, 14 qubits.
+- Stage 3: real RTS-GMLC units, 5 units, T=3, MUT/MDT off, 15 qubits.
+- Stage 4: two real units with MUT/MDT of at most 4, T=4, 14 qubits.
+- Full-size real instance (15 units, T=8, 225 variables): numpy Ising
+  conversion check only, no simulation.
+- Demand profiles, initial_state and lambda values are chosen with brute force
+  before the end-to-end tests.
+
+Real data (loader listing, 72 dispatchable units):
+- SD_cost is 0.0 for every unit; the toy set exercises shutdown cost, the real
+  data does not.
+- SU_cost 51.7 to 36,749.8 (toy: 100 to 500). c_fuel 22.95 to 179.46.
+- Many units are exact duplicates, so several ground states can have equal
+  energy; the success measure counts all of them.
+- Only 55 MW CTs (MUT/MDT 3/3) and 12 MW steam units (4/2) fit a T=4 horizon.
+
+Open: choice of stage 3 and 4 units; second probe with the real operator;
+qiskit-optimization API check; dual licensing (waiting for a lawyer).
+
 ## 2026-11-12: lambda_link soundness test on small instances; QUBO size table
 
 **Question.** Does `suggest_lambda_link` give a lambda_link large enough that the joint (x, w) minimum equals the product-schedule minimum? This was the open item from the 2026-11-09 entry.
