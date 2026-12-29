@@ -1,8 +1,8 @@
 """
 QAOA support for FluxQ (work in progress).
 
-This module holds the numpy-only QUBO -> Ising conversion and the builder of
-the Qiskit cost operator. It must stay importable without Qiskit: Qiskit is
+This module holds the numpy-only QUBO -> Ising conversion, the builder of the
+Qiskit cost operator and the exact QAOA output probabilities. It must stay importable without Qiskit: Qiskit is
 imported only inside the functions that need it (see docs/qaoa-plan.md,
 sections 2 and 5).
 
@@ -134,3 +134,54 @@ def ising_to_sparse_pauli_op(constant: float, h: np.ndarray, J: np.ndarray):
         if J[i, j] != 0.0
     ]
     return SparsePauliOp.from_sparse_list(terms, num_qubits=n)
+
+
+def qaoa_probabilities(op, gammas, betas) -> np.ndarray:
+    """
+    Exact measurement probabilities of the QAOA state (no sampling).
+
+    The circuit is qiskit's qaoa_ansatz with its default initial state and
+    mixer. Parameters are bound BY NAME: in qiskit 2.2.1 the circuit lists
+    all betas before all gammas, so binding (gamma, beta) by position would
+    swap them.
+
+    Parameters
+    ----------
+    op : SparsePauliOp
+        Cost operator, as returned by ising_to_sparse_pauli_op.
+    gammas, betas : sequences of float, same nonzero length p
+        Cost and mixer angles; entry k belongs to layer k.
+
+    Returns
+    -------
+    np.ndarray, shape (2**n,)
+        Entry k is the probability of the bitstring with x[j] = bit j of k.
+
+    Raises
+    ------
+    ValueError
+        If gammas and betas are empty or differ in length.
+    ImportError
+        If Qiskit is not installed.
+    """
+    reps = len(gammas)
+    if reps == 0 or len(betas) != reps:
+        raise ValueError(
+            f"gammas and betas must have the same nonzero length, got {reps} and {len(betas)}."
+        )
+
+    try:
+        from qiskit.circuit.library import qaoa_ansatz
+        from qiskit.quantum_info import Statevector
+    except ImportError as exc:
+        raise ImportError(
+            "Qiskit is required for QAOA support. Install it with: pip install qiskit"
+        ) from exc
+
+    ansatz = qaoa_ansatz(op, reps=reps)
+    by_name = {p.name: p for p in ansatz.parameters}
+    values = {}
+    for k in range(reps):
+        values[by_name[f"\u03b3[{k}]"]] = float(gammas[k])  # gamma
+        values[by_name[f"\u03b2[{k}]"]] = float(betas[k])  # beta
+    return Statevector(ansatz.assign_parameters(values)).probabilities()

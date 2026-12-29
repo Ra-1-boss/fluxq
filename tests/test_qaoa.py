@@ -8,6 +8,14 @@ Plan test 2: the diagonal of the Qiskit cost operator equals x @ Q @ x at
 every basis index, where bit j of the index is x[j]. These tests SKIP when
 Qiskit is not installed; a skip is not a pass (run pytest with -rs).
 
+Plan test 3: with gamma = 0 the QAOA state is uniform, so <H> is the mean of
+E over all bitstrings. This alone cannot detect swapped or wrongly signed
+angles (beta = 0 also gives a uniform distribution), so a second test compares
+nonzero angles with a numpy-only simulation of the same circuit.
+
+Probability tolerance, with its reason: a few hundred gates, each with
+float64 rounding near 1e-16, should stay far below 1e-12 (absolute).
+
 Tolerance, with its reason: the Ising energy and x @ Q @ x add the same
 terms in a different order, so they can differ by float64 rounding.
 Rounding error of a sum of a few hundred terms is at most about
@@ -24,7 +32,12 @@ import pytest
 
 from fluxq.data.grid_builder import make_toy_generators
 from fluxq.qubo.builder import QUBOBuilder, LambdaConfig
-from fluxq.solvers.qaoa_solver import qubo_to_ising, ising_energies, ising_to_sparse_pauli_op
+from fluxq.solvers.qaoa_solver import (
+    qubo_to_ising,
+    ising_energies,
+    ising_to_sparse_pauli_op,
+    qaoa_probabilities,
+)
 
 QISKIT_SKIP = "Qiskit is not installed. Run 'pip install qiskit' to run all tests."
 
@@ -169,3 +182,67 @@ def test_operator_diagonal_equals_qubo_for_every_bitstring(make_Q, expected_n):
     X_rev = X[:, ::-1]
     e_rev = np.einsum("bi,ij,bj->b", X_rev, Q, X_rev)
     assert np.max(np.abs(diag.real - e_rev)) > tol
+
+
+def numpy_qaoa_probabilities(E, gammas, betas, n):
+    """
+    Independent reference: start uniform; per layer apply exp(-i gamma E),
+    then exp(-i beta X) on every qubit. No Qiskit.
+    """
+    psi = np.full(1 << n, 2.0 ** (-n / 2), dtype=np.complex128)
+    for gamma, beta in zip(gammas, betas):
+        psi = psi * np.exp(-1j * gamma * E)
+        for q in range(n):
+            pair = psi.reshape(-1, 2, 1 << q)  # axis 1 is bit q of the index
+            a0 = pair[:, 0].copy()
+            a1 = pair[:, 1].copy()
+            pair[:, 0] = np.cos(beta) * a0 - 1j * np.sin(beta) * a1
+            pair[:, 1] = np.cos(beta) * a1 - 1j * np.sin(beta) * a0
+    return np.abs(psi) ** 2
+
+
+@STAGES
+def test_gamma_zero_gives_uniform_state_and_mean_energy(make_Q, expected_n):
+    pytest.importorskip("qiskit", reason=QISKIT_SKIP)
+    Q, n = make_Q()
+    assert n == expected_n
+    op = ising_to_sparse_pauli_op(*qubo_to_ising(Q))
+    X = all_bitstrings(n)
+    E = np.einsum("bi,ij,bj->b", X, Q, X)
+
+    for betas in ([0.4], [0.4, 0.9]):
+        probs = qaoa_probabilities(op, [0.0] * len(betas), betas)
+        assert probs.shape == (1 << n,)
+        assert np.max(np.abs(probs - 1.0 / (1 << n))) <= 1e-12
+        assert abs(probs @ E - E.mean()) <= 1e-12 * np.abs(Q).sum()
+
+
+@STAGES
+def test_probabilities_match_numpy_reference(make_Q, expected_n):
+    pytest.importorskip("qiskit", reason=QISKIT_SKIP)
+    Q, n = make_Q()
+    assert n == expected_n
+    op = ising_to_sparse_pauli_op(*qubo_to_ising(Q))
+    X = all_bitstrings(n)
+    E = np.einsum("bi,ij,bj->b", X, Q, X)
+    scale = np.abs(Q).max()  # keeps gamma * E to moderate phases
+
+    for gammas, betas in (([0.7 / scale], [0.4]), ([0.7 / scale, 1.3 / scale], [0.4, 0.9])):
+        probs = qaoa_probabilities(op, gammas, betas)
+        ref = numpy_qaoa_probabilities(E, gammas, betas, n)
+        assert np.ptp(ref) > 1e-6  # not uniform, so the comparison means something
+        worst = np.max(np.abs(probs - ref))
+        assert worst <= 1e-12, f"max probability difference = {worst:.3e}"
+
+
+def test_probabilities_reject_bad_angle_lengths():
+    with pytest.raises(ValueError):
+        qaoa_probabilities(None, [], [])
+    with pytest.raises(ValueError):
+        qaoa_probabilities(None, [0.1, 0.2], [0.3])
+
+
+def test_probabilities_without_qiskit_give_clear_error(monkeypatch):
+    monkeypatch.setitem(sys.modules, "qiskit.quantum_info", None)
+    with pytest.raises(ImportError, match="pip install qiskit"):
+        qaoa_probabilities(None, [0.1], [0.2])
