@@ -1,9 +1,10 @@
 """
 QAOA support for FluxQ (work in progress).
 
-This module currently holds only the numpy-only QUBO -> Ising conversion.
-It must stay importable without Qiskit: any Qiskit code added later goes
-behind an optional import (see docs/qaoa-plan.md, sections 2 and 5).
+This module holds the numpy-only QUBO -> Ising conversion and the builder of
+the Qiskit cost operator. It must stay importable without Qiskit: Qiskit is
+imported only inside the functions that need it (see docs/qaoa-plan.md,
+sections 2 and 5).
 
 Convention
 ----------
@@ -17,8 +18,9 @@ Ising: substitute x_i = (1 - Z_i)/2, so bit 1 corresponds to Z eigenvalue -1.
     h[i]          = -Q[i,i]/2 - (1/4) * sum_{j != i} Q[min(i,j), max(i,j)]
     J[i,j] (i<j)  = Q[i,j]/4
 
-The qubit order used by Qiskit for a given bitstring is NOT decided here;
-that is checked separately against a Qiskit operator (plan, test 2).
+Qubit order: qubit i carries x[i]. In the operator's matrix, bit j of the
+basis index is x[j] (the same order as brute_force). This is checked in
+tests/test_qaoa.py (plan, test 2).
 """
 from __future__ import annotations
 
@@ -87,3 +89,48 @@ def ising_energies(constant: float, h: np.ndarray, J: np.ndarray, X: np.ndarray)
         raise ValueError(f"X must have shape (batch, {h.shape[0]}), got {X.shape}.")
     Z = 1.0 - 2.0 * X
     return constant + Z @ h + np.einsum("bi,ij,bj->b", Z, J, Z)
+
+
+def ising_to_sparse_pauli_op(constant: float, h: np.ndarray, J: np.ndarray):
+    """
+    Build the cost operator H = constant*I + sum h_i Z_i + sum J_ij Z_i Z_j.
+
+    Parameters
+    ----------
+    constant, h, J : as returned by qubo_to_ising.
+
+    Returns
+    -------
+    qiskit.quantum_info.SparsePauliOp on len(h) qubits.
+
+    Raises
+    ------
+    ValueError
+        If J does not match h, or has a nonzero entry on or below the diagonal.
+    ImportError
+        If Qiskit is not installed.
+    """
+    h = np.asarray(h, dtype=np.float64)
+    J = np.asarray(J, dtype=np.float64)
+    n = h.shape[0]
+    if J.shape != (n, n):
+        raise ValueError(f"J must have shape ({n}, {n}), got {J.shape}.")
+    if np.any(np.tril(J) != 0.0):
+        raise ValueError("J may only hold entries above the diagonal (i < j).")
+
+    try:
+        from qiskit.quantum_info import SparsePauliOp
+    except ImportError as exc:
+        raise ImportError(
+            "Qiskit is required for QAOA support. Install it with: pip install qiskit"
+        ) from exc
+
+    terms = [("", [], float(constant))]
+    terms += [("Z", [i], float(h[i])) for i in range(n)]
+    terms += [
+        ("ZZ", [i, j], float(J[i, j]))
+        for i in range(n)
+        for j in range(i + 1, n)
+        if J[i, j] != 0.0
+    ]
+    return SparsePauliOp.from_sparse_list(terms, num_qubits=n)
