@@ -3,6 +3,112 @@
 A running record of what's been read, built, and understood -- in the order it happened. This is the primary log for FluxQ's development. Every entry is dated and stands on its own.
 
 ---
+## 2026-12-29: QAOA stages 1 and 2 chosen by brute force; numpy Ising conversion tested
+
+Scope: choose demand, initial_state and lambda values for QAOA stages 1 and 2
+(docs/qaoa-plan.md, section 4) using exhaustive enumeration, then add and test
+the numpy-only QUBO to Ising conversion. All numbers below are from pasted
+local output. The two survey scripts were scratch scripts (stage1_survey.py,
+stage2_survey.py, run from the temp folder) and are NOT in the repo, so these
+survey numbers cannot be regenerated from the repo as it stands.
+
+### Stage 1 survey (3 toy units, T=3, MUT/MDT off, 512 states, initial_state all OFF)
+
+Demand 250 350 300 (an exactly balanced schedule exists; it is the only one of
+the 512 states that is exactly balanced). suggest_lambda() = 2.43.
+
+    lambda_1 multiple   ground state            true cost   gap to next distinct energy
+    1.0   (2.43)        imbalanced (-50 MW t=0)    26,900        3,875
+    1.5   (3.645)       imbalanced (-50 MW t=0)    26,900        1,037.5
+    2.0   (4.86)        balanced                   37,050        2,000
+    3.0   (7.29)        balanced                   37,050        8,075
+    5.0   (12.15)       balanced                   37,050       20,225
+
+- Finding (one instance, one data point): suggest_lambda() on its own gave an
+  imbalanced ground state here.
+- Hand arithmetic from the printed numbers puts the crossover where
+  2,500 x lambda_1 = 10,150 (the true-cost difference), i.e. lambda_1 of about
+  4.06, about 1.67 x suggest_lambda(). It reproduces the printed gap of 1,037.5
+  at 1.5. This is arithmetic on the output, not a separate test.
+- Demand 275 325 225 (no subset of the units meets it exactly): the same
+  unique ground state at all five multiples (imbalance +25, +25, -25 MW, true
+  cost 26,950, gap 1,700 each time). Balance alone does not distinguish
+  schedules there, so it does not test the balance-versus-cost trade-off.
+- Chosen for stage 1: demand 250 350 300, initial_state all OFF,
+  lambda_1 = 4.86 (2 x suggest_lambda()). Unique, exactly balanced ground
+  state, true cost 37,050, gap 2,000. The runner-up is a cheaper imbalanced
+  state (my reading of the gap arithmetic; the runner-up was not printed).
+
+### Stage 2 survey (coal_baseload + gas_combined, T=4, MUT/MDT on, 14 qubits, 16,384 states)
+
+Checks per state: w equals x[t-1]*x[t]; MUT/MDT feasible (via
+validator.check_mut_mdt_feasibility, independent of Q); exactly balanced.
+suggest_lambda() = 1.10222; suggest_lambda_mut_mdt() = 24,000.
+
+Demand 200 350 350 150:
+- Counts over all states: 256 have w == product, 3,456 are MUT/MDT feasible,
+  64 are exactly balanced, exactly 1 passes all three.
+- The same unique ground state at every setting run: lambda_1 multiple 1, 2, 3
+  with lambda_3 = lambda_4 of 12,000 and 24,000, and, at lambda_1 multiple 2,
+  lambda_3 = lambda_4 of 480, 1,200, 2,400 and 6,000. Schedule: coal_baseload
+  on t=0..2, gas_combined on t=1..3. w equals the product, MUT/MDT feasible,
+  balanced, true cost 31,000 (fuel 30,000, startup 700, shutdown 300). It is
+  also the cheapest true cost among the all-three states (there is only one).
+- Gap to next distinct energy: 555.556, 3,311.11, 6,066.67 at lambda_1
+  multiples 1, 2, 3 (unchanged for lambda_3 of 12,000 and 24,000). Hand
+  arithmetic: these fit 2,500 x lambda_1 - 2,200 exactly, which would mean the
+  runner-up has a 50 MW imbalance at one step and a true cost 2,200 lower
+  (runner-up not inspected, so a hypothesis).
+- At lambda_3 = lambda_4 = 480 the gap falls to 1,440. That equals lambda_link
+  (1,440) and also 3 x lambda_3; the output cannot tell which, and the lambda_3
+  below which the ground state actually changes was not found (it is lower
+  than 480 or has a different cause). Only lambda_3 = lambda_4 was varied, at
+  lambda_1 multiple 2, on this one demand.
+
+Demand 200 350 150 150 (contrast case, rejected as a test instance):
+- 64 states are exactly balanced and 3,456 are MUT/MDT feasible, but no state
+  is both, so no balanced and feasible minimum exists.
+- Ground state depends on the weights. With lambda_3 = lambda_4 = 12,000 and
+  lambda_1 multiple 2 or 3, it is balanced but breaks coal_baseload MUT
+  (started at t=0, on for 2 steps, needs 3), true cost 27,000. In the other
+  four settings it is MUT/MDT feasible with imbalance -50, 0, +50, +50 MW
+  (true cost 24,800).
+- Hand arithmetic reproduced the printed gaps at three settings as one MUT
+  penalty of weight lambda_3 per violation (not checked at the other three).
+
+Chosen for stage 2: demand 200 350 350 150, initial_state all OFF,
+lambda_1 = 2.20444 (2 x suggest_lambda()), lambda_3 = lambda_4 = 2,400
+(0.1 x suggest_lambda_mut_mdt()), lambda_link = 7,200
+(= suggest_lambda_link(2400, 2400); the test asserts exactly 7200.0).
+Gap to next distinct energy 3,311.11. Hypothesis, untested: smaller
+coefficient ranges are easier for QAOA.
+
+### Code and tests
+
+- fluxq/solvers/qaoa_solver.py: qubo_to_ising(Q) -> (constant, h, J) and
+  ising_energies(constant, h, J, X), numpy only, no Qiskit import. Formulas as
+  in docs/qaoa-plan.md section 5. Raises ValueError for a non-square Q or a
+  nonzero entry below the diagonal.
+- tests/test_qaoa.py, 5 tests: a hand-checked 2-variable case (exact
+  equality), the two ValueError cases, and, for stage 1 (9 qubits) and stage 2
+  (14 qubits), Ising energy equals x @ Q @ x for EVERY bitstring plus the same
+  unique ground-state index in both forms.
+- Tolerance in the exhaustive tests: 1e-12 x sum|Q|, because the two forms add
+  the same terms in a different order. The bound behind it is a hand estimate
+  of float64 rounding, not a measured value.
+- Result before commit: 5 passed; full suite 102 passed, no skips (-rs).
+
+### Not yet checked
+
+- Qiskit bit order, operator diagonal, gamma = 0 check, qiskit-optimization
+  cross-check, real 225-variable Ising check, and all QAOA runs (plan tests 2
+  to 8).
+- Stages 1 and 2 use demands made of exact subset sums and have a unique ground
+  state, so degenerate ground states are not exercised yet (real duplicate
+  units in stages 3 and 4 will).
+- Everything here is for single instances of the toy units; none of it is a
+  general claim about suggest_lambda() or the lambda ranges.
+  
 ## 2026-12-15 - QAOA plan agreed (decisions made 2026-11-13 and 2026-11-14)
 
 Plan: docs/qaoa-plan.md (draft v5, agreed as written). No QAOA code yet.
