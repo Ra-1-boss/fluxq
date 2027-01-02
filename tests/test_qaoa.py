@@ -16,6 +16,10 @@ nonzero angles with a numpy-only simulation of the same circuit.
 Plan test 5: our Ising operator equals the one qiskit-optimization builds
 from the same QUBO, term by term, including the constant.
 
+Plan test 4: stage 1 end to end, p=1. It checks the exact reference, the
+search and the measures. It does NOT require QAOA to perform well. Run with
+-s to see the numbers.
+
 Probability tolerance, with its reason: a few hundred gates, each with
 float64 rounding near 1e-16, should stay far below 1e-12 (absolute).
 
@@ -35,11 +39,14 @@ import pytest
 
 from fluxq.data.grid_builder import make_toy_generators
 from fluxq.qubo.builder import QUBOBuilder, LambdaConfig
+from fluxq.qubo.validator import actual_total_cost, check_mut_mdt_feasibility, power_imbalance
 from fluxq.solvers.qaoa_solver import (
     qubo_to_ising,
     ising_energies,
     ising_to_sparse_pauli_op,
     qaoa_probabilities,
+    optimize_p1,
+    success_metrics,
 )
 
 QISKIT_SKIP = "Qiskit is not installed. Run 'pip install qiskit' to run all tests."
@@ -295,3 +302,70 @@ def test_operator_matches_qiskit_optimization(make_Q, expected_n):
     for label in set(ours) | set(theirs):
         diff = abs(ours.get(label, 0.0) - theirs.get(label, 0.0))
         assert diff <= tol, f"coefficient of {label} differs by {diff:.3e}"
+
+
+def test_success_metrics_hand_checked():
+    probs = np.array([0.125, 0.25, 0.125, 0.5])
+    feasible = np.array([True, False, True, False])
+    m = success_metrics(probs, np.array([0.0, 3.0, 5.0, 12.0]), feasible, 0.0)
+    assert m["p_opt"] == 0.125
+    assert m["p_feasible"] == 0.25
+    assert m["r"] == (12.0 - 7.375) / 12.0
+    assert m["r_uniform"] == (12.0 - 5.0) / 12.0
+    assert m["p_opt_uniform"] == 0.25
+    assert m["n_ground"] == 1
+
+    # Two degenerate ground states: both must be counted.
+    m = success_metrics(probs, np.array([0.0, 0.0, 5.0, 12.0]), feasible, 0.0)
+    assert m["n_ground"] == 2
+    assert m["p_opt"] == 0.375
+    assert m["p_opt_uniform"] == 0.5
+
+
+def test_stage1_end_to_end():
+    pytest.importorskip("qiskit", reason=QISKIT_SKIP)
+    pytest.importorskip("scipy", reason="scipy is not installed. Run 'pip install scipy'.")
+
+    gens = make_toy_generators()
+    demand = np.array([250.0, 350.0, 300.0])
+    T = 3
+    Q, n = stage1_Q()
+    X = all_bitstrings(n)
+    E = np.einsum("bi,ij,bj->b", X, Q, X)
+    tol = 1e-12 * np.abs(Q).sum()
+
+    # Unit outputs and demand are whole MW, so balance is checked exactly.
+    balanced = np.array([np.all(power_imbalance(x, gens, demand, T) == 0.0) for x in X])
+    mut_ok = np.array([check_mut_mdt_feasibility(x, gens, T)["feasible"] for x in X])
+
+    # Exact reference: the values recorded when stage 1 was chosen.
+    ground = np.flatnonzero(E <= E.min() + tol)
+    assert len(ground) == 1
+    assert balanced[ground[0]]
+    assert actual_total_cost(X[ground[0]], gens, T)["total"] == 37050.0
+    assert abs(np.sort(E)[1] - E.min() - 2000.0) <= tol
+
+    op = ising_to_sparse_pauli_op(*qubo_to_ising(Q))
+    best = optimize_p1(op, E)
+    probs = qaoa_probabilities(op, [best["gamma"]], [best["beta"]])
+
+    ref = numpy_qaoa_probabilities(E, [best["gamma"]], [best["beta"]], n)
+    assert np.max(np.abs(probs - ref)) <= 1e-12
+    assert abs(probs.sum() - 1.0) <= 1e-12
+    assert abs(best["expectation"] - probs @ E) <= tol
+    assert best["expectation"] <= best["grid_expectation"]
+    assert best["grid_expectation"] <= E.mean() + tol  # gamma = 0 is on the grid
+
+    m = success_metrics(probs, E, balanced, tol)
+    m_mut = success_metrics(probs, E, balanced & mut_ok, tol)
+    assert m["n_ground"] == 1
+    assert m["p_opt_uniform"] == 1.0 / 512
+    print(
+        f"\nstage 1, p=1: gamma={best['gamma']:.6e} beta={best['beta']:.6f} "
+        f"evaluations={best['evaluations']}\n"
+        f"  P_opt={m['p_opt']:.6f} (uniform {m['p_opt_uniform']:.6f})\n"
+        f"  P_balanced={m['p_feasible']:.6f} (uniform {balanced.mean():.6f})\n"
+        f"  P_balanced_and_MUT_MDT={m_mut['p_feasible']:.6f} "
+        f"(uniform {(balanced & mut_ok).mean():.6f})\n"
+        f"  r={m['r']:.6f} (uniform {m['r_uniform']:.6f})"
+    )
