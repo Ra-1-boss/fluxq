@@ -13,6 +13,9 @@ E over all bitstrings. This alone cannot detect swapped or wrongly signed
 angles (beta = 0 also gives a uniform distribution), so a second test compares
 nonzero angles with a numpy-only simulation of the same circuit.
 
+Plan test 5: our Ising operator equals the one qiskit-optimization builds
+from the same QUBO, term by term, including the constant.
+
 Probability tolerance, with its reason: a few hundred gates, each with
 float64 rounding near 1e-16, should stay far below 1e-12 (absolute).
 
@@ -40,6 +43,9 @@ from fluxq.solvers.qaoa_solver import (
 )
 
 QISKIT_SKIP = "Qiskit is not installed. Run 'pip install qiskit' to run all tests."
+QISKIT_OPT_SKIP = (
+    "qiskit-optimization is not installed. Run 'pip install qiskit-optimization' to run all tests."
+)
 
 
 def all_bitstrings(n):
@@ -246,3 +252,46 @@ def test_probabilities_without_qiskit_give_clear_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "qiskit.quantum_info", None)
     with pytest.raises(ImportError, match="pip install qiskit"):
         qaoa_probabilities(None, [0.1], [0.2])
+
+
+def pauli_coefficients(op):
+    """{label: coefficient} with repeated labels summed."""
+    coeffs = {}
+    for label, c in zip(op.paulis.to_labels(), op.coeffs):
+        coeffs[label] = coeffs.get(label, 0.0) + c
+    return coeffs
+
+
+@STAGES
+def test_operator_matches_qiskit_optimization(make_Q, expected_n):
+    pytest.importorskip("qiskit_optimization", reason=QISKIT_OPT_SKIP)
+    from qiskit_optimization import QuadraticProgram
+
+    Q, n = make_Q()
+    assert n == expected_n
+    constant, h, J = qubo_to_ising(Q)
+    ours = pauli_coefficients(ising_to_sparse_pauli_op(constant, h, J))
+
+    qp = QuadraticProgram()
+    for i in range(n):
+        qp.binary_var(f"x{i}")
+    qp.minimize(
+        linear=np.diag(Q).tolist(),
+        quadratic={
+            (f"x{i}", f"x{j}"): float(Q[i, j])
+            for i in range(n)
+            for j in range(i + 1, n)
+            if Q[i, j] != 0.0
+        },
+    )
+    their_op, offset = qp.to_ising()
+    assert their_op.num_qubits == n
+    theirs = pauli_coefficients(their_op)
+
+    # Their constant is returned separately; any identity term counts too.
+    identity = "I" * n
+    tol = 1e-12 * np.abs(Q).sum()
+    assert abs(ours.pop(identity, 0.0) - (theirs.pop(identity, 0.0) + offset)) <= tol
+    for label in set(ours) | set(theirs):
+        diff = abs(ours.get(label, 0.0) - theirs.get(label, 0.0))
+        assert diff <= tol, f"coefficient of {label} differs by {diff:.3e}"
