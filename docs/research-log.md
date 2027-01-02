@@ -3,6 +3,74 @@
 A running record of what's been read, built, and understood -- in the order it happened. This is the primary log for FluxQ's development. Every entry is dated and stands on its own.
 
 ---
+## 2027-01-02: QAOA stage 1 end to end at p=1; Qiskit checks (plan tests 2 to 5)
+
+Scope: build the Qiskit side of docs/qaoa-plan.md and run stage 1 (3 toy units,
+T=3, MUT/MDT off, 9 qubits, demand 250 350 300, lambda_1 = 4.86). All numbers
+below are from pasted local output.
+
+### Checks on the Qiskit side (stage 1 and stage 2 QUBOs)
+
+- Test 2: the diagonal of the SparsePauliOp equals x @ Q @ x at every basis
+  index (tolerance 1e-12 x sum|Q|). Bit j of the index is x[j]; the reversed
+  bit order does not match. (commit b45f691)
+- Test 3: at gamma = 0 the state is uniform and <H> is the mean energy. This
+  cannot detect swapped angles, because beta = 0 also gives a uniform
+  distribution. In qiskit 2.2.1 the ansatz lists all betas before all gammas,
+  so parameters are bound by name. Added beyond the plan: probabilities at
+  nonzero angles (p=1 and p=2) match a numpy-only simulation to 1e-12.
+  (commit 72ad687)
+- Test 5: our Ising operator equals the one from qiskit-optimization 0.7.0,
+  term by term, including the constant. (commit 141ecfa)
+
+### Timing probe, real stage 2 operator (14 qubits, 40 Pauli terms)
+
+Exact statevector evaluation, 20 repeats after a first call, 8 GB laptop.
+The probe was a scratch script and is NOT in the repo.
+
+    p    first (s)   median (s)   min (s)   max (s)
+    1      0.1995       0.0413     0.0364    0.0716
+    2      0.1047       0.1065     0.0810    0.1122
+
+tracemalloc peak was 1.0 MiB; it may miss memory allocated in Qiskit's compiled
+code. Not comparable with the 2026-12-15 dense probe (different method).
+
+### Stage 1 result (test 4, commit 62866e7)
+
+Search: grid of 96 gamma x 16 beta (gamma x largest non-identity coefficient in
+[0, 2 pi], beta in [0, pi)), then Nelder-Mead from the best 5 points;
+1,940 evaluations. Best found: gamma = 4.337435e-06, beta = 2.751444.
+
+    measure                          QAOA p=1    uniform
+    P_opt                            0.011992    0.001953
+    P_balanced                       0.011992    0.001953
+    P_balanced_and_MUT_MDT           0.011992    0.001953
+    r                                0.907663    0.721767
+
+- P_opt is about 6 times the uniform value, but still only about 1.2%.
+- r is high while P_opt is low, the caveat in plan section 7: r can look good
+  when large penalty terms dominate the energy. (That this is the cause here
+  has not been tested.)
+- Exact reference by enumerating all 512 states (not brute_force.py). The
+  ground state is unique, balanced, true cost 37,050, gap 2,000. It is the only
+  exactly balanced state, which is why the three probabilities are equal.
+- Balance means exactly 0 MW imbalance. Feasibility is reported with and
+  without MUT/MDT because the stage 1 QUBO has no MUT/MDT penalty.
+- The test checks the reference, the operator and the calculations. It does not
+  require QAOA to perform well.
+
+Full suite: 117 passed, no skips (-rs).
+
+### Not yet checked
+
+- One instance, p=1, best angles found and not proven optimal. No claim of
+  quantum advantage.
+- Whether a finer or wider angle grid finds better angles on this QUBO.
+- p=2 angle search; stage 2 end to end; stages 3 and 4; the real 225-variable
+  Ising check; the make_rts_gmlc_sample() vs loader test (plan tests 6 to 8).
+- The skip messages have not been run on a machine without Qiskit.
+
+---
 ## 2026-12-29: QAOA stages 1 and 2 chosen by brute force; numpy Ising conversion tested
 
 Scope: choose demand, initial_state and lambda values for QAOA stages 1 and 2
